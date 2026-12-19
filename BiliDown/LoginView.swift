@@ -53,8 +53,13 @@ struct BiliWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .default()
+        config.ignoresViewportScaleLimits = true
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
+        webView.scrollView.maximumZoomScale = 5
+        webView.scrollView.minimumZoomScale = 1
+        webView.scrollView.bouncesZoom = true
+        webView.allowsBackForwardNavigationGestures = true
         webView.load(URLRequest(url: URL(string: "https://passport.bilibili.com/login")!))
         context.coordinator.startPolling(webView: webView, onCookies: onCookies)
         return webView
