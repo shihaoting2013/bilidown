@@ -9,7 +9,7 @@ enum BiliError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .badLink: return "链接里找不到 BV 号"
+        case .badLink: return "没从内容里认出 B 站视频（支持 BV 号、链接、b23.tv 短链，可整段粘贴分享文案）"
         case .api(let message): return message
         case .noStream: return "没有拿到可用的视频流"
         case .muxFailed(let message): return message
@@ -108,23 +108,35 @@ enum BiliClient {
         return ns.substring(with: range)
     }
 
-    /// 支持：BV 号 / av 号 / 完整链接 / b23.tv 短链 / 带 ?p=N 的多 P
+    /// 支持：BV 号 / av 号 / 完整链接 / b23.tv 短链 / 带 ?p=N 的多 P / 「【标题】+ 链接」整段分享文案
     static func parse(_ input: String) async throws -> (key: String, page: Int) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let page = Int(firstCapture(text, pattern: "[?&]p=(\\d+)") ?? "") ?? 1
 
         if let bv = firstCapture(text, pattern: "(BV[0-9A-Za-z]{10})") { return (bv, page) }
-        if let av = firstCapture(text, pattern: "(av\\d+)") { return (av, page) }
+        if let av = firstCapture(text, pattern: "([aA][vV]\\d+)") {
+            return ("av" + String(av.dropFirst(2)), page)
+        }
 
-        let lowered = text.lowercased()
-        let raw = lowered.hasPrefix("http") ? text : "https://" + text
-        if let url = URL(string: raw) {
-            var req = BiliHTTP.request(url)
-            req.httpMethod = "GET"
-            if let result = try? await URLSession.shared.data(for: req),
-               let final = result.1.url?.absoluteString {
-                if let bv = firstCapture(final, pattern: "(BV[0-9A-Za-z]{10})") { return (bv, page) }
-                if let av = firstCapture(final, pattern: "(av\\d+)") { return (av, page) }
+        // 从分享文案里把第一个链接抠出来：前面可能带【标题】、空格、中文标点
+        guard var link = firstCapture(text, pattern: "(https?://[A-Za-z0-9\\-._~:/?#@!$&*+,;=%\\[\\]]+)") else {
+            throw BiliError.badLink
+        }
+        // 去掉链接尾部被带上的中英文标点
+        let junk = CharacterSet(charactersIn: ".,;:!?)]}>'\"，。、；：）】」》")
+        while let last = link.unicodeScalars.last, junk.contains(last) {
+            link = String(link.dropLast())
+        }
+        guard link.count > 10, let url = URL(string: link) else { throw BiliError.badLink }
+
+        // b23.tv 短链要跟一次 302，才能拿到真实地址里的 BV 号
+        var req = BiliHTTP.request(url)
+        req.httpMethod = "GET"
+        if let (_, resp) = try? await URLSession.shared.data(for: req),
+           let final = resp.url?.absoluteString {
+            if let bv = firstCapture(final, pattern: "(BV[0-9A-Za-z]{10})") { return (bv, page) }
+            if let av = firstCapture(final, pattern: "([aA][vV]\\d+)") {
+                return ("av" + String(av.dropFirst(2)), page)
             }
         }
         throw BiliError.badLink
