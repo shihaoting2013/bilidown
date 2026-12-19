@@ -99,8 +99,8 @@ final class DownloadManager: ObservableObject {
             let dir = FileManager.default.temporaryDirectory
                 .appendingPathComponent("bili-\(item.id.uuidString)")
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let videoFile = dir.appendingPathComponent("video.m4s")
-            let audioFile = dir.appendingPathComponent("audio.m4s")
+            let videoFile = dir.appendingPathComponent("video.mp4")
+            let audioFile = dir.appendingPathComponent("audio.mp4")
 
             item.status = "下载视频…"
             try await fetch(video.url, backups: video.backups, to: videoFile, item: item, tag: "video", expectVideo: true)
@@ -151,7 +151,8 @@ final class DownloadManager: ObservableObject {
                 }
                 let bytes = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
                 if expectVideo {
-                    if await Muxer.isPlayable(file) { return }
+                    // 结构自检（纯字节判断，不依赖 AVFoundation 猜文件类型）
+                    if MultiPartDownloader.boxesOK(file) || await Muxer.isPlayable(file) { return }
                     lastError = BiliError.muxFailed("下到的视频流无效（\(bytes / 1024) KB），换线路重试")
                 } else {
                     if bytes > 1024 { return }
