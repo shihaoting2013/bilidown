@@ -152,7 +152,9 @@ final class DownloadManager: ObservableObject {
                 let bytes = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
                 if expectVideo {
                     // 结构自检（纯字节判断，不依赖 AVFoundation 猜文件类型）
-                    if MultiPartDownloader.boxesOK(file) || await Muxer.isPlayable(file) { return }
+                    var valid = MultiPartDownloader.boxesOK(file)
+                    if !valid { valid = await Muxer.isPlayable(file) }
+                    if valid { return }
                     lastError = BiliError.muxFailed("下到的视频流无效（\(bytes / 1024) KB），换线路重试")
                 } else {
                     if bytes > 1024 { return }
