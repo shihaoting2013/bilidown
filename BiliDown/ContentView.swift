@@ -99,7 +99,7 @@ struct ContentView: View {
                     }
                 }
             }
-            .sheet(isPresented: $showLogin) {
+            .fullScreenCover(isPresented: $showLogin) {
                 LoginView()
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
