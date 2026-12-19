@@ -8,7 +8,10 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            // iPad 上不要把整张表单拉满屏幕，居中收成一栏
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                Form {
                 Section {
                     TextField("粘贴链接 / BV 号 / 整段分享文案", text: $link, axis: .vertical)
                         .lineLimit(1...3)
@@ -81,6 +84,9 @@ struct ContentView: View {
                 } footer: {
                     Text("Cookie 只保存在本机，不会上传。")
                 }
+                }
+                .frame(maxWidth: 760)
+                Spacer(minLength: 0)
             }
             .navigationTitle("B 站下载")
             .toolbar {
