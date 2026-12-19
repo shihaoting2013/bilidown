@@ -1,7 +1,0 @@
-name: probe
-on: workflow_dispatch
-jobs:
-  mac:
-    runs-on: macos-latest
-    steps:
-      - run: uname -a
