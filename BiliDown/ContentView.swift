@@ -86,10 +86,18 @@ struct ContentView: View {
                 }
                 }
                 .frame(maxWidth: 760)
+                .scrollDismissesKeyboard(.interactively)
                 Spacer(minLength: 0)
             }
             .navigationTitle("B 站下载")
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("收起键盘") {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                        to: nil, from: nil, for: nil)
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showLogin = true
@@ -101,6 +109,10 @@ struct ContentView: View {
             }
             .fullScreenCover(isPresented: $showLogin) {
                 LoginView()
+            }
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),
+                                                to: nil, from: nil, for: nil)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
                 // 从相册授权弹窗回来时刷新一下状态
