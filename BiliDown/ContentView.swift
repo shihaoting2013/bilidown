@@ -10,7 +10,7 @@ struct ContentView: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("粘贴视频链接 / BV 号 / b23.tv 短链", text: $link, axis: .vertical)
+                    TextField("粘贴链接 / BV 号 / 整段分享文案", text: $link, axis: .vertical)
                         .lineLimit(1...3)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -24,7 +24,7 @@ struct ContentView: View {
                 } header: {
                     Text("视频链接")
                 } footer: {
-                    Text("支持 https://www.bilibili.com/video/BVxxxx、BV 号、b23.tv 短链，带 ?p=2 会下第 2 个分 P。")
+                    Text("支持 BV 号、https://www.bilibili.com/video/BVxxxx、b23.tv 短链；「【标题】+ 链接」整段粘进来也认。带 ?p=2 会下第 2 个分 P。")
                 }
 
                 Section("下载设置") {
