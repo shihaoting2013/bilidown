@@ -161,9 +161,12 @@ enum Muxer {
 
     static func isPlayable(_ url: URL) async -> Bool {
         let asset = AVURLAsset(url: url)
-        guard let duration = try? await asset.load(.duration), duration.seconds > 0 else { return false }
+        // B 站的 m4s 是分片 MP4（moof/mdat），有些片段 duration 会算成 0 或读不出来，
+        // 所以这里只认「有没有视频轨」，不再要求时长 > 0。
         let tracks = (try? await asset.loadTracks(withMediaType: .video)) ?? []
-        return tracks.isEmpty == false
+        guard tracks.isEmpty == false else { return false }
+        let formats = (try? await tracks[0].load(.formatDescriptions)) ?? []
+        return formats.isEmpty == false
     }
 
     private static func size(of url: URL) -> Int64 {
