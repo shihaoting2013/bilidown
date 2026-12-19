@@ -96,6 +96,17 @@ struct PlayInfo {
     }
 }
 
+final class RedirectStopper: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession,
+                    task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        // 不让 URLSession 自己跳，我们自己读 Location，逐跳解析
+        completionHandler(nil)
+    }
+}
+
 enum BiliClient {
     static func firstCapture(_ text: String, pattern: String, group: Int = 1) -> String? {
         guard let re = try? NSRegularExpression(pattern: pattern), re.numberOfCaptureGroups >= group - 1 else { return nil }
@@ -108,36 +119,61 @@ enum BiliClient {
         return ns.substring(with: range)
     }
 
+    /// 从任意文本里认出 BV / av
+    private static func key(in text: String) -> String? {
+        if let bv = firstCapture(text, pattern: "([Bb][Vv][0-9A-Za-z]{10})") {
+            return "BV" + String(bv.dropFirst(2))
+        }
+        if let av = firstCapture(text, pattern: "([aA][vV]\\d+)") {
+            return "av" + String(av.dropFirst(2))
+        }
+        return nil
+    }
+
     /// 支持：BV 号 / av 号 / 完整链接 / b23.tv 短链 / 带 ?p=N 的多 P / 「【标题】+ 链接」整段分享文案
     static func parse(_ input: String) async throws -> (key: String, page: Int) {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let page = Int(firstCapture(text, pattern: "[?&]p=(\\d+)") ?? "") ?? 1
 
-        if let bv = firstCapture(text, pattern: "(BV[0-9A-Za-z]{10})") { return (bv, page) }
-        if let av = firstCapture(text, pattern: "([aA][vV]\\d+)") {
-            return ("av" + String(av.dropFirst(2)), page)
-        }
+        // 1. 文案里直接带 BV / av
+        if let k = key(in: text) { return (k, page) }
 
-        // 从分享文案里把第一个链接抠出来：前面可能带【标题】、空格、中文标点
+        // 2. 从分享文案里把第一个链接抠出来（前面可能带【标题】、空格、中文标点）
         guard var link = firstCapture(text, pattern: "(https?://[A-Za-z0-9\\-._~:/?#@!$&*+,;=%\\[\\]]+)") else {
-            throw BiliError.badLink
+            throw BiliError.api("没在内容里找到链接，把链接单独粘一次试试")
         }
-        // 去掉链接尾部被带上的中英文标点
         let junk = CharacterSet(charactersIn: ".,;:!?)]}>'\"，。、；：）】」》")
         while let last = link.unicodeScalars.last, junk.contains(last) {
             link = String(link.dropLast())
         }
-        guard link.count > 10, let url = URL(string: link) else { throw BiliError.badLink }
+        guard link.count > 10, let start = URL(string: link) else {
+            throw BiliError.api("链接不完整，重新复制一次")
+        }
 
-        // b23.tv 短链要跟一次 302，才能拿到真实地址里的 BV 号
-        var req = BiliHTTP.request(url)
-        req.httpMethod = "GET"
-        if let (_, resp) = try? await URLSession.shared.data(for: req),
-           let final = resp.url?.absoluteString {
-            if let bv = firstCapture(final, pattern: "(BV[0-9A-Za-z]{10})") { return (bv, page) }
-            if let av = firstCapture(final, pattern: "([aA][vV]\\d+)") {
-                return ("av" + String(av.dropFirst(2)), page)
+        // 3. 自己逐跳跟 302（最多 6 跳），每跳都试着认出 BV
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 20
+        let session = URLSession(configuration: config, delegate: RedirectStopper(), delegateQueue: nil)
+
+        var current = start
+        for _ in 0..<6 {
+            if let k = key(in: current.absoluteString) { return (k, page) }
+
+            var req = BiliHTTP.request(current)
+            req.httpMethod = "GET"
+            guard let (data, resp) = try? await session.data(for: req),
+                  let http = resp as? HTTPURLResponse else {
+                throw BiliError.api("连不上短链服务，检查网络后重试")
             }
+            if let location = http.value(forHTTPHeaderField: "Location"),
+               let next = URL(string: location, relativeTo: current)?.absoluteURL {
+                current = next
+                continue
+            }
+            // 200 的情况：页面里可能藏着跳转地址
+            let body = String(data: data, encoding: .utf8) ?? ""
+            if let k = key(in: body) { return (k, page) }
+            throw BiliError.api("短链没跳到视频页（HTTP \(http.statusCode)）")
         }
         throw BiliError.badLink
     }
