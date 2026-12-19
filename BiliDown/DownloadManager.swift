@@ -77,6 +77,7 @@ final class DownloadManager: ObservableObject {
     private func run(_ item: DownloadItem, link: String, qn: Int) async {
         do {
             let parsed = try await BiliClient.parse(link)
+            item.status = "已识别 \(parsed.key)，读取信息…"
             if let title = await BiliClient.videoTitle(key: parsed.key) {
                 item.title = title
             }
