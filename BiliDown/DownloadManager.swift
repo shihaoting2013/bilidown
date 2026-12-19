@@ -103,18 +103,20 @@ final class DownloadManager: ObservableObject {
             let audioFile = dir.appendingPathComponent("audio.m4s")
 
             item.status = "下载视频…"
-            try await fetch(video.url, backups: video.backups, to: videoFile, item: item, tag: "video")
+            try await fetch(video.url, backups: video.backups, to: videoFile, item: item, tag: "video", expectVideo: true)
 
             if let audio {
                 item.status = "下载音频…"
-                try await fetch(audio.url, backups: audio.backups, to: audioFile, item: item, tag: "audio")
+                // 音频是可选件：拿不到就出无声视频，不要让整单失败
+                try? await fetch(audio.url, backups: audio.backups, to: audioFile, item: item, tag: "audio", expectVideo: false)
             }
 
             item.status = "合成 MP4…"
             let output = FileManager.default.temporaryDirectory
                 .appendingPathComponent("\(Self.safeName(item.title)).mp4")
+            let audioForMux = audio == nil ? nil : audioFile
             try await Muxer.merge(video: videoFile,
-                                  audio: audio == nil ? nil : audioFile,
+                                  audio: audioForMux,
                                   output: output,
                                   forceH264: preferH264)
 
@@ -127,12 +129,14 @@ final class DownloadManager: ObservableObject {
 
             await saveToPhotos(output, item: item)
         } catch {
-            item.errorText = error.localizedDescription
+            let ns = error as NSError
+            let stage = item.status
             item.status = "失败"
+            item.errorText = "\(stage)｜\(error.localizedDescription)（\(ns.domain) \(ns.code)）"
         }
     }
 
-    private func fetch(_ url: URL, backups: [URL], to file: URL, item: DownloadItem, tag: String) async throws {
+    private func fetch(_ url: URL, backups: [URL], to file: URL, item: DownloadItem, tag: String, expectVideo: Bool) async throws {
         var lastError: Error?
         for candidate in ([url] + backups) {
             do {
@@ -145,7 +149,15 @@ final class DownloadManager: ObservableObject {
                         item.update(stream: tag, received: got)
                     }
                 }
-                return
+                let bytes = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? NSNumber)?.int64Value ?? 0
+                if expectVideo {
+                    if await Muxer.isPlayable(file) { return }
+                    lastError = BiliError.muxFailed("下到的视频流无效（\(bytes / 1024) KB），换线路重试")
+                } else {
+                    if bytes > 1024 { return }
+                    lastError = BiliError.muxFailed("音频流量为空")
+                }
+                try? FileManager.default.removeItem(at: file)
             } catch {
                 lastError = error
             }
