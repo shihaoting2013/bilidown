@@ -33,6 +33,7 @@ final class MultiPartDownloader: NSObject {
         var lastStamp = Date()
         var stalled = false
         var closed = false
+        var gen = 0
 
         init(index: Int, start: Int64, end: Int64, fileURL: URL) {
             self.index = index
@@ -58,6 +59,8 @@ final class MultiPartDownloader: NSObject {
     private var failure: Error?
     private var watchdog: DispatchSourceTimer?
     private var ignoredRange = false
+    /// taskIdentifier -> 该分片第几轮任务，防止「被取消的旧任务」还在往同一个文件里写
+    private var genByTask: [Int: Int] = [:]
 
     init(connections: Int) {
         var c = Config()
@@ -77,12 +80,44 @@ final class MultiPartDownloader: NSObject {
         if let size = probed, size > config.minChunkSize * 2 {
             do {
                 try await multiPart(url: url, total: size)
-                return
+                // 合并完自检：盒子结构对不上就丢掉，退回单连接重下一遍
+                if Self.boxesOK(dest) { return }
+                try? FileManager.default.removeItem(at: dest)
             } catch {
                 try? FileManager.default.removeItem(at: dest)
             }
         }
         try await singleFile(url: url, to: dest)
+    }
+
+    /// 顺序走一遍 MP4 盒子：首盒必须是 ftyp，每个盒子长度都要自洽，且正好走到文件尾
+    static func boxesOK(_ url: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? h.close() }
+        let total = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.int64Value ?? 0
+        guard total > 4096 else { return false }
+        var off: Int64 = 0
+        var first = true
+        while off + 8 <= total {
+            guard let hdr = try? h.read(upToCount: 8), hdr.count == 8 else { return false }
+            let size = hdr.withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+            let type = String(bytes: hdr[4..<8], encoding: .isoLatin1) ?? ""
+            if first {
+                guard type == "ftyp" else { return false }
+                first = false
+            }
+            var box: Int64 = Int64(size)
+            if size == 1 {
+                guard let ext = try? h.read(upToCount: 8), ext.count == 8 else { return false }
+                box = Int64(ext.withUnsafeBytes { $0.load(as: UInt64.self).bigEndian })
+            } else if size == 0 {
+                box = total - off
+            }
+            guard box >= 8, off + box <= total else { return false }
+            off += box
+            if off < total, (try? h.seek(toOffset: UInt64(off))) == nil { return false }
+        }
+        return off == total
     }
 
     // MARK: - 分段
@@ -137,6 +172,16 @@ final class MultiPartDownloader: NSObject {
         try? FileManager.default.removeItem(at: dir)
     }
 
+    /// 重开一个分片前，把它的临时文件截回已确认的字节数，避免重试数据叠在坏数据后面
+    private func trim(_ part: Part) {
+        try? part.handle?.close()
+        part.handle = nil
+        if let h = try? FileHandle(forWritingTo: part.fileURL) {
+            try? h.truncate(atOffset: UInt64(part.received))
+            part.handle = h
+        }
+    }
+
     private func startTask(_ part: Part, url: URL) {
         let begin = part.start + part.received
         if begin > part.end {
@@ -148,6 +193,8 @@ final class MultiPartDownloader: NSObject {
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
 
         let task = session?.dataTask(with: req)
+        part.gen += 1
+        if let task { genByTask[task.taskIdentifier] = part.gen }
         part.task = task
         part.lastBytes = part.received
         part.lastStamp = Date()
@@ -208,6 +255,7 @@ final class MultiPartDownloader: NSObject {
             }
             try? input.close()
         }
+        if totalSize > 0 { try? out.truncate(atOffset: UInt64(totalSize)) }
     }
 
     // MARK: - 单连接回退
@@ -290,21 +338,28 @@ extension MultiPartDownloader: URLSessionDataDelegate {
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard let part = part(for: dataTask), part.closed == false else { return }
+        // 只认当前这一轮任务写入，上一轮被取消/踢掉的任务迟到的数据一律丢弃
+        guard genByTask[dataTask.taskIdentifier] == part.gen else { return }
         guard let handle = part.handle else { return }
+        let room = part.expected - part.received
+        guard room > 0 else { return }
+        let payload = Int64(data.count) > room ? data.prefix(Int(room)) : data
         do {
-            try handle.write(contentsOf: data)
+            try handle.write(contentsOf: payload)
         } catch {
             fail(error)
             dataTask.cancel()
             return
         }
-        part.received += Int64(data.count)
-        receivedTotal += Int64(data.count)
+        part.received += Int64(payload.count)
+        receivedTotal += Int64(payload.count)
         progressHandler?(receivedTotal, totalSize)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let part = part(for: task) else { return }
+        // 这一轮已经不是当前任务了（旧任务迟到收尾），别再动它，否则会重复开连接
+        guard genByTask[task.taskIdentifier] == part.gen, part.task === task else { return }
         part.task = nil
 
         if part.received >= part.expected {
@@ -333,6 +388,7 @@ extension MultiPartDownloader: URLSessionDataDelegate {
             finish(part)
             return
         }
+        trim(part)
         startTask(part, url: url)
     }
 }
